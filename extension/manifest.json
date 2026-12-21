@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Contador de Laboratorios Clínicos",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Cuenta automáticamente los procedimientos de laboratorio desde PDFs (Impresión de Órdenes) con motor Python + Polars DataFrame y OCR.",
   "icons": {
     "16": "icons/icon16.png",
@@ -28,8 +28,7 @@
     "sidePanel"
   ],
   "host_permissions": [
-    "https://*/*",
-    "http://127.0.0.1:8765/*"
+    "https://contador-labs-polars.onrender.com/*"
   ],
   "web_accessible_resources": [
     {
