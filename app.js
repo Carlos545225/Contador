@@ -727,8 +727,9 @@ function isNoiseLine(candidate) {
     /^(RESULTADO(S)?|UNIDAD(ES)?|VALOR(ES)?\s+DE\s+REFERENCIA|RANGO\s+DE\s+REFERENCIA|REFERENCIA)\b/.test(normalized) ||
     /^(OBSERVACION(ES)?|NOTA(S)?|COMENTARIO(S)?|METODO|TECNICA|MUESTRA|TIPO\s+DE\s+MUESTRA)\b/.test(normalized) ||
     /^(VALIDADO|FIRMADO|FIRMA|IMPRESO|GENERADO|REPORTADO|ELABORADO|BACTERIOLOGO|RESPONSABLE)\b/.test(normalized) ||
-    /\bBACTERIOLOG[OA]S?\b/.test(normalized) ||
+    /BACTERI.{0,2}LOG/.test(normalized) ||
     /\bANALISTA\s+DE\b/.test(normalized) ||
+    /\bREA\s+REG\b/.test(normalized) ||
     /\bUNIVERSIDAD\b/.test(normalized) ||
     /\bREG[.:]?\s*\d{3,}\b/.test(normalized) ||
     // Líneas genéricas "CLAVE: VALOR" (los nombres de procedimientos no llevan formato etiqueta: valor)
@@ -1180,12 +1181,15 @@ function deserializeState(raw) {
   let maxId = 0;
 
   for (const f of parsed.files) {
-    const fileMap = new Map(Array.isArray(f.studyCounts) ? f.studyCounts : []);
-    for (const [study, count] of fileMap.entries()) {
+    const fileMap = new Map();
+    let cleanStudyTotal = 0;
+    for (const [study, count] of (Array.isArray(f.studyCounts) ? f.studyCounts : [])) {
       const n = Number(count) || 0;
-      if (n > 0) {
-        restoredCounts.set(study, (restoredCounts.get(study) || 0) + n);
-      }
+      const cleanName = normalizeStudy(study);
+      if (n <= 0 || isNoiseLine(cleanName)) continue;
+      fileMap.set(cleanName, (fileMap.get(cleanName) || 0) + n);
+      restoredCounts.set(cleanName, (restoredCounts.get(cleanName) || 0) + n);
+      cleanStudyTotal += n;
     }
     const id = Number(f.id) || maxId + 1;
     if (id > maxId) maxId = id;
@@ -1196,7 +1200,7 @@ function deserializeState(raw) {
       patientDoc: String(f.patientDoc || "No identificado"),
       ordersCount: Number(f.ordersCount) || 0,
       engineLabel: String(f.engineLabel || "Desconocido"),
-      studyCount: Number(f.studyCount) || 0,
+      studyCount: cleanStudyTotal,
       studyCounts: fileMap,
     });
   }
