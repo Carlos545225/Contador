@@ -1,5 +1,5 @@
 const hasPdfJs = typeof pdfjsLib !== "undefined";
-const hasXlsx = typeof XLSX !== "undefined";
+const hasExcelJs = typeof ExcelJS !== "undefined";
 const hasTesseract = typeof Tesseract !== "undefined";
 
 const DEFAULT_TITLE = "Contador de Laboratorios";
@@ -109,6 +109,7 @@ async function requestNotificationPermission(showTestOnGranted = false) {
       try {
         const n = new Notification(DEFAULT_TITLE, {
           body: "Notificaciones activas. Te avisaremos al terminar cada análisis.",
+          icon: "favicon.svg",
           tag: "contador-labs-test",
         });
         n.onclick = () => {
@@ -132,6 +133,7 @@ async function requestNotificationPermission(showTestOnGranted = false) {
       try {
         const n = new Notification(DEFAULT_TITLE, {
           body: "Listo. Te avisaremos cuando finalice el análisis de tus PDFs.",
+          icon: "favicon.svg",
           tag: "contador-labs-test",
         });
         n.onclick = () => {
@@ -203,6 +205,7 @@ function notifyAnalysisComplete(doneCount, hadError) {
   try {
     const n = new Notification(title, {
       body,
+      icon: "favicon.svg",
       tag: "contador-labs-done",
       renotify: true,
     });
@@ -807,36 +810,375 @@ function renderResultsTable() {
   document.getElementById("tableGrandTotal").textContent = rows.reduce((sum, [, count]) => sum + count, 0);
 }
 
-function exportToExcel() {
-  if (!hasXlsx) {
-    alert("No se pudo cargar SheetJS. Verifica tu conexión a internet.");
+async function exportToExcel() {
+  if (!hasExcelJs) {
+    alert("No se pudo cargar el generador de reportes Excel. Verifica tu conexión a internet.");
     return;
   }
+
   const activeCounts = getActiveStudyCounts();
   const selected = getSelectedFile();
-  const rows = Array.from(activeCounts.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([study, count]) => ({ "Estudio / Procedimiento": study, Cantidad: count }));
+  const targetFiles = selected ? [selected] : processedFiles;
+  const rows = Array.from(activeCounts.entries()).sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+  );
 
-  rows.push({
-    "Estudio / Procedimiento": "TOTAL GENERAL",
-    Cantidad: rows.reduce((sum, r) => sum + r.Cantidad, 0),
-  });
-
-  const ws = XLSX.utils.json_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Conteo Laboratorios");
-
-  let exportName = "Conteo_Laboratorios.xlsx";
-  if (selected) {
-    const rawSuffix =
-      selected.patientName && selected.patientName !== "No identificado"
-        ? selected.patientName
-        : selected.fileName.replace(/\.pdf$/i, "");
-    const safeSuffix = normalizeStudy(rawSuffix).replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
-    if (safeSuffix) exportName = `Conteo_Laboratorios_${safeSuffix}.xlsx`;
+  if (rows.length === 0 && targetFiles.length === 0) {
+    alert("No hay datos para exportar.");
+    return;
   }
-  XLSX.writeFile(wb, exportName);
+
+  try {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = "Contador de Laboratorios";
+    wb.created = new Date();
+
+    const FONT_NAME = "Segoe UI";
+    const C_TEAL = "FF0D6E6E";
+    const C_TEAL_SOFT = "FFEDF6F5";
+    const C_DARK = "FF18181B";
+    const C_TEXT = "FF18181B";
+    const C_MUTED = "FF66666E";
+    const C_WHITE = "FFFFFFFF";
+    const C_ZEBRA = "FFF7F7F4";
+    const C_SUBTLE = "FFFAFAF8";
+    const C_BORDER = "FFE5E5E0";
+    const C_BORDER_STRONG = "FFD0D0C8";
+
+    const thinBorder = {
+      top: { style: "thin", color: { argb: C_BORDER } },
+      bottom: { style: "thin", color: { argb: C_BORDER } },
+      left: { style: "thin", color: { argb: C_BORDER } },
+      right: { style: "thin", color: { argb: C_BORDER } },
+    };
+
+    const now = new Date();
+    const fechaTexto = now.toLocaleString("es-CO", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const scopeLabel = selected
+      ? `Filtro: ${selected.patientName && selected.patientName !== "No identificado" ? selected.patientName : selected.fileName} (${selected.fileName})`
+      : `Alcance: Todos los archivos procesados (${targetFiles.length})`;
+
+    const totalProcs = rows.reduce((sum, [, count]) => sum + count, 0);
+    const totalUnique = rows.length;
+    const totalOrders = targetFiles.reduce((sum, f) => sum + f.ordersCount, 0);
+    const totalPatients = new Set(targetFiles.map((f) => f.patientDoc)).size;
+
+    // ─── Hoja 1: Conteo Laboratorios ─────────────────────────────────────────
+    const ws = wb.addWorksheet("Conteo Laboratorios", {
+      views: [{ state: "frozen", ySplit: 6 }],
+      pageSetup: {
+        paperSize: 9,
+        orientation: "portrait",
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 },
+      },
+    });
+
+    ws.columns = [
+      { key: "idx", width: 8 },
+      { key: "study", width: 54 },
+      { key: "qty", width: 14 },
+      { key: "pct", width: 15 },
+    ];
+
+    // Banner principal
+    ws.mergeCells("A1:D1");
+    const titleCell = ws.getCell("A1");
+    titleCell.value = "REPORTE DE PROCEDIMIENTOS DE LABORATORIO";
+    titleCell.font = { name: FONT_NAME, size: 14, bold: true, color: { argb: C_WHITE } };
+    titleCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_TEAL } };
+    titleCell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    ws.getRow(1).height = 34;
+
+    // Subtítulo con fecha y alcance
+    ws.mergeCells("A2:D2");
+    const subCell = ws.getCell("A2");
+    subCell.value = `Generado: ${fechaTexto}  |  ${scopeLabel}`;
+    subCell.font = { name: FONT_NAME, size: 9.5, italic: false, color: { argb: C_TEAL } };
+    subCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_TEAL_SOFT } };
+    subCell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    ws.getRow(2).height = 22;
+
+    ws.getRow(3).height = 8;
+
+    // Resumen KPI
+    ws.mergeCells("A4:B4");
+    const kpiLeft = ws.getCell("A4");
+    kpiLeft.value = `Total procedimientos: ${totalProcs}   ·   Estudios únicos: ${totalUnique}`;
+    kpiLeft.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: C_TEXT } };
+    kpiLeft.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_SUBTLE } };
+    kpiLeft.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+
+    ws.mergeCells("C4:D4");
+    const kpiRight = ws.getCell("C4");
+    kpiRight.value = `Órdenes: ${totalOrders}   ·   Pacientes: ${totalPatients}`;
+    kpiRight.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: C_MUTED } };
+    kpiRight.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_SUBTLE } };
+    kpiRight.alignment = { vertical: "middle", horizontal: "right" };
+
+    for (let col = 1; col <= 4; col++) {
+      ws.getCell(4, col).border = {
+        top: { style: "thin", color: { argb: C_BORDER_STRONG } },
+        bottom: { style: "thin", color: { argb: C_BORDER_STRONG } },
+        left: col === 1 ? { style: "thin", color: { argb: C_BORDER_STRONG } } : undefined,
+        right: col === 4 ? { style: "thin", color: { argb: C_BORDER_STRONG } } : undefined,
+      };
+    }
+    ws.getRow(4).height = 24;
+
+    ws.getRow(5).height = 8;
+
+    // Encabezado de tabla
+    const headerRow = ws.getRow(6);
+    headerRow.values = ["#", "ESTUDIO / PROCEDIMIENTO", "CANTIDAD", "% DEL TOTAL"];
+    headerRow.height = 24;
+    headerRow.eachCell((cell, colNumber) => {
+      cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: C_WHITE } };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_DARK } };
+      cell.alignment = {
+        vertical: "middle",
+        horizontal: colNumber === 2 ? "left" : colNumber === 1 ? "center" : "right",
+        indent: colNumber === 2 ? 1 : 0,
+      };
+      cell.border = thinBorder;
+    });
+
+    const firstDataRow = 7;
+    const totalRowIdx = firstDataRow + rows.length;
+
+    rows.forEach(([study, count], i) => {
+      const rIdx = firstDataRow + i;
+      const row = ws.getRow(rIdx);
+      const isZebra = i % 2 === 1;
+      row.values = [
+        i + 1,
+        study,
+        count,
+        { formula: `IF($C$${totalRowIdx}=0,0,C${rIdx}/$C$${totalRowIdx})` },
+      ];
+      row.height = 21;
+      row.eachCell((cell, colNumber) => {
+        cell.font = {
+          name: FONT_NAME,
+          size: 9.5,
+          bold: colNumber === 3,
+          color: { argb: colNumber === 1 ? C_MUTED : C_TEXT },
+        };
+        cell.fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: isZebra ? C_ZEBRA : C_WHITE },
+        };
+        cell.border = thinBorder;
+        if (colNumber === 1) {
+          cell.alignment = { vertical: "middle", horizontal: "center" };
+        } else if (colNumber === 2) {
+          cell.alignment = { vertical: "middle", horizontal: "left", indent: 1, wrapText: true };
+        } else if (colNumber === 3) {
+          cell.alignment = { vertical: "middle", horizontal: "right" };
+          cell.numFmt = "#,##0";
+        } else if (colNumber === 4) {
+          cell.alignment = { vertical: "middle", horizontal: "right" };
+          cell.numFmt = "0.0%";
+        }
+      });
+    });
+
+    // AutoFilter sobre el encabezado y datos
+    ws.autoFilter = {
+      from: { row: 6, column: 1 },
+      to: { row: Math.max(6, totalRowIdx - 1), column: 4 },
+    };
+
+    // Fila de TOTAL GENERAL
+    ws.mergeCells(`A${totalRowIdx}:B${totalRowIdx}`);
+    const totalRow = ws.getRow(totalRowIdx);
+    totalRow.height = 26;
+    const totalLabelCell = ws.getCell(`A${totalRowIdx}`);
+    totalLabelCell.value = "TOTAL GENERAL";
+    totalLabelCell.alignment = { vertical: "middle", horizontal: "right" };
+
+    const totalQtyCell = ws.getCell(`C${totalRowIdx}`);
+    totalQtyCell.value =
+      rows.length > 0
+        ? { formula: `SUM(C${firstDataRow}:C${totalRowIdx - 1})` }
+        : 0;
+    totalQtyCell.numFmt = "#,##0";
+    totalQtyCell.alignment = { vertical: "middle", horizontal: "right" };
+
+    const totalPctCell = ws.getCell(`D${totalRowIdx}`);
+    totalPctCell.value = { formula: `IF(C${totalRowIdx}=0,0,1)` };
+    totalPctCell.numFmt = "0.0%";
+    totalPctCell.alignment = { vertical: "middle", horizontal: "right" };
+
+    for (let col = 1; col <= 4; col++) {
+      const c = ws.getCell(totalRowIdx, col);
+      c.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: C_TEAL } };
+      c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_TEAL_SOFT } };
+      c.border = {
+        top: { style: "medium", color: { argb: C_TEAL } },
+        bottom: { style: "medium", color: { argb: C_TEAL } },
+        left: col === 1 ? { style: "thin", color: { argb: C_BORDER } } : undefined,
+        right: col === 4 ? { style: "thin", color: { argb: C_BORDER } } : undefined,
+      };
+    }
+
+    // ─── Hoja 2: Pacientes y Archivos ────────────────────────────────────────
+    const wsPatients = wb.addWorksheet("Pacientes y Archivos", {
+      views: [{ state: "frozen", ySplit: 3 }],
+      pageSetup: {
+        paperSize: 9,
+        orientation: "landscape",
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 },
+      },
+    });
+
+    wsPatients.columns = [
+      { key: "file", width: 32 },
+      { key: "patient", width: 34 },
+      { key: "doc", width: 20 },
+      { key: "orders", width: 12 },
+      { key: "engine", width: 26 },
+      { key: "studies", width: 15 },
+    ];
+
+    wsPatients.mergeCells("A1:F1");
+    const pTitle = wsPatients.getCell("A1");
+    pTitle.value = "PACIENTES Y ARCHIVOS PROCESADOS";
+    pTitle.font = { name: FONT_NAME, size: 13, bold: true, color: { argb: C_WHITE } };
+    pTitle.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_TEAL } };
+    pTitle.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+    wsPatients.getRow(1).height = 32;
+
+    wsPatients.getRow(2).height = 8;
+
+    const pHeader = wsPatients.getRow(3);
+    pHeader.values = ["ARCHIVO", "PACIENTE", "DOCUMENTO", "ÓRDENES", "MOTOR DE LECTURA", "TOTAL ESTUDIOS"];
+    pHeader.height = 24;
+    pHeader.eachCell((cell, colNumber) => {
+      cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: C_WHITE } };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_DARK } };
+      cell.alignment = {
+        vertical: "middle",
+        horizontal: colNumber === 4 || colNumber === 6 ? "right" : "left",
+        indent: colNumber <= 3 || colNumber === 5 ? 1 : 0,
+      };
+      cell.border = thinBorder;
+    });
+
+    const pFirstDataRow = 4;
+    const pTotalRowIdx = pFirstDataRow + targetFiles.length;
+
+    targetFiles.forEach((f, i) => {
+      const rIdx = pFirstDataRow + i;
+      const row = wsPatients.getRow(rIdx);
+      const isZebra = i % 2 === 1;
+      row.values = [f.fileName, f.patientName, f.patientDoc, f.ordersCount, f.engineLabel, f.studyCount];
+      row.height = 21;
+      row.eachCell((cell, colNumber) => {
+        cell.font = {
+          name: FONT_NAME,
+          size: 9.5,
+          bold: colNumber === 6,
+          color: { argb: C_TEXT },
+        };
+        cell.fill = {
+          type: "pattern",
+          pattern: "solid",
+          fgColor: { argb: isZebra ? C_ZEBRA : C_WHITE },
+        };
+        cell.border = thinBorder;
+        if (colNumber === 4 || colNumber === 6) {
+          cell.alignment = { vertical: "middle", horizontal: "right" };
+          cell.numFmt = "#,##0";
+        } else {
+          cell.alignment = { vertical: "middle", horizontal: "left", indent: 1, wrapText: true };
+        }
+      });
+    });
+
+    wsPatients.autoFilter = {
+      from: { row: 3, column: 1 },
+      to: { row: Math.max(3, pTotalRowIdx - 1), column: 6 },
+    };
+
+    wsPatients.mergeCells(`A${pTotalRowIdx}:C${pTotalRowIdx}`);
+    const pTotalRow = wsPatients.getRow(pTotalRowIdx);
+    pTotalRow.height = 26;
+    wsPatients.getCell(`A${pTotalRowIdx}`).value = "TOTALES";
+    wsPatients.getCell(`A${pTotalRowIdx}`).alignment = { vertical: "middle", horizontal: "right" };
+
+    const pOrdersTotal = wsPatients.getCell(`D${pTotalRowIdx}`);
+    pOrdersTotal.value =
+      targetFiles.length > 0
+        ? { formula: `SUM(D${pFirstDataRow}:D${pTotalRowIdx - 1})` }
+        : 0;
+    pOrdersTotal.numFmt = "#,##0";
+    pOrdersTotal.alignment = { vertical: "middle", horizontal: "right" };
+
+    wsPatients.getCell(`E${pTotalRowIdx}`).value = "";
+
+    const pStudiesTotal = wsPatients.getCell(`F${pTotalRowIdx}`);
+    pStudiesTotal.value =
+      targetFiles.length > 0
+        ? { formula: `SUM(F${pFirstDataRow}:F${pTotalRowIdx - 1})` }
+        : 0;
+    pStudiesTotal.numFmt = "#,##0";
+    pStudiesTotal.alignment = { vertical: "middle", horizontal: "right" };
+
+    for (let col = 1; col <= 6; col++) {
+      const c = wsPatients.getCell(pTotalRowIdx, col);
+      c.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: C_TEAL } };
+      c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: C_TEAL_SOFT } };
+      c.border = {
+        top: { style: "medium", color: { argb: C_TEAL } },
+        bottom: { style: "medium", color: { argb: C_TEAL } },
+        left: col === 1 ? { style: "thin", color: { argb: C_BORDER } } : undefined,
+        right: col === 6 ? { style: "thin", color: { argb: C_BORDER } } : undefined,
+      };
+    }
+
+    let exportName = "Conteo_Laboratorios.xlsx";
+    if (selected) {
+      const rawSuffix =
+        selected.patientName && selected.patientName !== "No identificado"
+          ? selected.patientName
+          : selected.fileName.replace(/\.pdf$/i, "");
+      const safeSuffix = normalizeStudy(rawSuffix)
+        .replace(/[^A-Z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 40);
+      if (safeSuffix) exportName = `Conteo_Laboratorios_${safeSuffix}.xlsx`;
+    }
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = exportName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    console.error("Error exportando Excel:", err);
+    alert(`No se pudo generar el reporte Excel: ${err && err.message ? err.message : err}`);
+  }
 }
 
 function resetAll() {
