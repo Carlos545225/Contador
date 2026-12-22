@@ -26,6 +26,8 @@ let batchTotalFiles = 0;
 let batchCompletedFiles = 0;
 
 const uploadCard = document.getElementById("uploadCard");
+const btnNotifications = document.getElementById("btnNotifications");
+const notifBtnLabel = document.getElementById("notifBtnLabel");
 const dropzone = document.getElementById("dropzone");
 const pdfInput = document.getElementById("pdfInput");
 const btnSelectPdf = document.getElementById("btnSelectPdf");
@@ -76,6 +78,148 @@ document.addEventListener("visibilitychange", () => {
     document.title = DEFAULT_TITLE;
   }
 });
+
+const supportsNotifications = typeof window !== "undefined" && "Notification" in window;
+
+function updateNotificationButton() {
+  if (!btnNotifications || !notifBtnLabel) return;
+  if (!supportsNotifications) {
+    btnNotifications.classList.add("hidden");
+    return;
+  }
+  btnNotifications.classList.remove("hidden");
+  const perm = Notification.permission;
+  btnNotifications.dataset.state = perm;
+  if (perm === "granted") {
+    notifBtnLabel.textContent = "Avisos activos";
+    btnNotifications.title = "Las notificaciones están activas. Clic para probar.";
+  } else if (perm === "denied") {
+    notifBtnLabel.textContent = "Avisos bloqueados";
+    btnNotifications.title = "Notificaciones bloqueadas en el navegador. Actívalas desde el candado de la barra de direcciones.";
+  } else {
+    notifBtnLabel.textContent = "Activar avisos";
+    btnNotifications.title = "Recibe una notificación cuando termine el análisis.";
+  }
+}
+
+async function requestNotificationPermission(showTestOnGranted = false) {
+  if (!supportsNotifications) return "unsupported";
+  if (Notification.permission === "granted") {
+    if (showTestOnGranted) {
+      try {
+        const n = new Notification(DEFAULT_TITLE, {
+          body: "Notificaciones activas. Te avisaremos al terminar cada análisis.",
+          tag: "contador-labs-test",
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch (_err) {
+        // Ignorar si el navegador bloquea la notificación
+      }
+    }
+    return "granted";
+  }
+  if (Notification.permission === "denied") {
+    updateNotificationButton();
+    return "denied";
+  }
+  try {
+    const result = await Notification.requestPermission();
+    updateNotificationButton();
+    if (result === "granted" && showTestOnGranted) {
+      try {
+        const n = new Notification(DEFAULT_TITLE, {
+          body: "Listo. Te avisaremos cuando finalice el análisis de tus PDFs.",
+          tag: "contador-labs-test",
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch (_err) {
+        // Ignorar
+      }
+    }
+    return result;
+  } catch (_err) {
+    return "default";
+  }
+}
+
+function playCompletionChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 587.33, start: 0, dur: 0.14 },
+      { freq: 880.0, start: 0.12, dur: 0.24 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + note.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+    setTimeout(() => {
+      try {
+        ctx.close();
+      } catch (_e) {}
+    }, 600);
+  } catch (_err) {
+    // Ignorar si AudioContext está bloqueado
+  }
+}
+
+function notifyAnalysisComplete(doneCount, hadError) {
+  if (doneCount <= 0) return;
+
+  playCompletionChime();
+
+  if (!supportsNotifications || Notification.permission !== "granted") {
+    return;
+  }
+
+  const totalProcs = Array.from(studyCounts.values()).reduce((sum, n) => sum + n, 0);
+  const fileWord = doneCount === 1 ? "archivo" : "archivos";
+  const title = hadError
+    ? "Análisis completado con advertencias"
+    : "Análisis de laboratorios listo";
+  const body =
+    hadError
+      ? `Se procesaron ${doneCount} ${fileWord}. Total acumulado: ${totalProcs} procedimientos.`
+      : `${doneCount} ${fileWord} procesados · ${totalProcs} procedimientos en total.`;
+
+  try {
+    const n = new Notification(title, {
+      body,
+      tag: "contador-labs-done",
+      renotify: true,
+    });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+  } catch (_err) {
+    // Ignorar si el sistema no permite crear notificaciones desde este contexto
+  }
+}
+
+if (btnNotifications) {
+  btnNotifications.addEventListener("click", () => {
+    requestNotificationPermission(true);
+  });
+}
 
 function toggleFileSelection(target) {
   const item = target.closest(".patient-item[data-file-id]");
@@ -293,6 +437,10 @@ function handlePdfFiles(files) {
   batchTotalFiles += pdfFiles.length;
   progressCard.classList.remove("hidden");
 
+  if (supportsNotifications && Notification.permission === "default") {
+    requestNotificationPermission(false);
+  }
+
   if (!isProcessing) {
     processQueue();
   }
@@ -400,9 +548,11 @@ async function processQueue() {
     } else if (hadError) {
       setProgress(`Completado con advertencias (${doneCount} archivo(s)).`, 100, false);
       document.title = document.hidden ? `✓ Listo · ${DEFAULT_TITLE}` : DEFAULT_TITLE;
+      notifyAnalysisComplete(doneCount, true);
     } else {
       setProgress(`Conteo completado (${doneCount} archivo(s)).`, 100, false);
       document.title = document.hidden ? `✓ Listo · ${DEFAULT_TITLE}` : DEFAULT_TITLE;
+      notifyAnalysisComplete(doneCount, false);
     }
   }
 }
@@ -716,4 +866,5 @@ function resetAll() {
   resultsCard.classList.add("hidden");
 }
 
+updateNotificationButton();
 loadState();

@@ -112,6 +112,45 @@ body {
   text-overflow: ellipsis;
 }
 
+.notif-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.77rem;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.notif-btn:hover {
+  background: var(--surface-subtle);
+  border-color: #b8b8ae;
+}
+
+.notif-btn[data-state="granted"] {
+  background: var(--accent-soft);
+  border-color: rgba(13, 110, 110, 0.24);
+  color: var(--accent);
+}
+
+.notif-btn[data-state="granted"]:hover {
+  background: #e1f0ee;
+}
+
+.notif-btn[data-state="denied"] {
+  background: var(--warn-bg);
+  border-color: rgba(138, 83, 0, 0.2);
+  color: var(--warn-text);
+}
+
 /* Cards */
 .card {
   background: var(--surface);
