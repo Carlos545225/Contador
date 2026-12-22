@@ -1056,7 +1056,6 @@ async function processSingleFile(file, fileIndex, totalFiles) {
     : `Híbrido (${usedNative} nativo / ${usedOcr} OCR)`;
 
   countStudiesFromLines(file.name, allLines, engineLabel);
-  saveState();
   updateDashboard();
 }
 
@@ -1153,87 +1152,6 @@ function countStudiesFromLines(fileName, lines, engineLabel) {
     studyCount: fileStudyCount,
     studyCounts: fileStudyCounts,
   });
-}
-
-function serializeState(files) {
-  return JSON.stringify({
-    version: 1,
-    files: files.map((f) => ({
-      id: f.id,
-      fileName: f.fileName,
-      patientName: f.patientName,
-      patientDoc: f.patientDoc,
-      ordersCount: f.ordersCount,
-      engineLabel: f.engineLabel,
-      studyCount: f.studyCount,
-      studyCounts: Array.from(f.studyCounts.entries()),
-    })),
-  });
-}
-
-function deserializeState(raw) {
-  if (!raw) return null;
-  const parsed = JSON.parse(raw);
-  if (!parsed || !Array.isArray(parsed.files)) return null;
-
-  const restoredFiles = [];
-  const restoredCounts = new Map();
-  let maxId = 0;
-
-  for (const f of parsed.files) {
-    const fileMap = new Map();
-    let cleanStudyTotal = 0;
-    for (const [study, count] of (Array.isArray(f.studyCounts) ? f.studyCounts : [])) {
-      const n = Number(count) || 0;
-      const cleanName = normalizeStudy(study);
-      if (n <= 0 || isNoiseLine(cleanName)) continue;
-      fileMap.set(cleanName, (fileMap.get(cleanName) || 0) + n);
-      restoredCounts.set(cleanName, (restoredCounts.get(cleanName) || 0) + n);
-      cleanStudyTotal += n;
-    }
-    const id = Number(f.id) || maxId + 1;
-    if (id > maxId) maxId = id;
-    restoredFiles.push({
-      id,
-      fileName: String(f.fileName || "archivo.pdf"),
-      patientName: String(f.patientName || "No identificado"),
-      patientDoc: String(f.patientDoc || "No identificado"),
-      ordersCount: Number(f.ordersCount) || 0,
-      engineLabel: String(f.engineLabel || "Desconocido"),
-      studyCount: cleanStudyTotal,
-      studyCounts: fileMap,
-    });
-  }
-
-  return {
-    files: restoredFiles,
-    studyCounts: restoredCounts,
-    nextFileId: maxId + 1,
-  };
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, serializeState(processedFiles));
-  } catch (_err) {
-    // Almacenamiento lleno o no disponible
-  }
-}
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const restored = deserializeState(raw);
-    if (!restored || restored.files.length === 0) return;
-
-    processedFiles = restored.files;
-    studyCounts = restored.studyCounts;
-    nextFileId = restored.nextFileId;
-    selectedFileId = null;
-    updateDashboard();
-  } catch (_err) {
-    // Ignorar estado corrupto en localStorage
-  }
 }
 
 function getSelectedFile() {
@@ -1762,6 +1680,10 @@ function resetAll() {
   syncMiniWindow();
 }
 
+try {
+  localStorage.removeItem(STORAGE_KEY);
+} catch (_err) {
+  // Ignorar errores de localStorage
+}
 updateNotificationButton();
 updateMiniWindowButton();
-loadState();
