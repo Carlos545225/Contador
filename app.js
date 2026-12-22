@@ -29,7 +29,14 @@ let keepAliveWorker = null;
 let keepAliveBlobUrl = null;
 let releaseWakeLock = null;
 
+let pipWindow = null;
+let lastProgressText = "Listo para analizar órdenes en PDF.";
+let lastProgressPct = 0;
+
 const uploadCard = document.getElementById("uploadCard");
+const btnMiniWindow = document.getElementById("btnMiniWindow");
+const miniBtnLabel = document.getElementById("miniBtnLabel");
+const btnPopoutProgress = document.getElementById("btnPopoutProgress");
 const btnNotifications = document.getElementById("btnNotifications");
 const notifBtnLabel = document.getElementById("notifBtnLabel");
 const dropzone = document.getElementById("dropzone");
@@ -228,6 +235,377 @@ if (btnNotifications) {
   });
 }
 
+const supportsDocPiP =
+  typeof window !== "undefined" &&
+  "documentPictureInPicture" in window &&
+  typeof window.documentPictureInPicture.requestWindow === "function";
+
+function updateMiniWindowButton() {
+  const isOpen = Boolean(pipWindow && !pipWindow.closed);
+  if (btnMiniWindow) {
+    btnMiniWindow.dataset.active = isOpen ? "true" : "false";
+    btnMiniWindow.title = isOpen
+      ? "Cerrar ventana flotante"
+      : "Abrir ventana flotante siempre visible";
+  }
+  if (miniBtnLabel) {
+    miniBtnLabel.textContent = isOpen ? "Cerrar flotante" : "Ventana flotante";
+  }
+}
+
+function buildMiniWindowMarkup(doc) {
+  doc.title = DEFAULT_TITLE;
+  const style = doc.createElement("style");
+  style.textContent = `
+    :root {
+      --bg: #f6f6f3;
+      --surface: #ffffff;
+      --border: #e6e6e1;
+      --border-strong: #d4d4cc;
+      --text: #18181b;
+      --muted: #66666e;
+      --accent: #0d6e6e;
+      --accent-soft: #edf6f5;
+      --excel: #157347;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 10px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+    .mini-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mini-brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .mini-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(13, 110, 110, 0.16);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mini-title {
+      font-size: 0.82rem;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mini-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.69rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .mini-pill[data-state="running"] {
+      background: var(--accent-soft);
+      border-color: rgba(13, 110, 110, 0.25);
+      color: var(--accent);
+    }
+    .mini-pill[data-state="done"] {
+      background: #e7f4f2;
+      border-color: rgba(11, 93, 86, 0.22);
+      color: #0b5d56;
+    }
+    .mini-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .mini-pill[data-state="running"] .mini-dot {
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+    .mini-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 10px;
+    }
+    .mini-progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 0.74rem;
+    }
+    .mini-progress-text {
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .mini-pct {
+      font-weight: 700;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .mini-bar-bg {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: #eaeae4;
+      overflow: hidden;
+    }
+    .mini-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+    .mini-kpis {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+    .mini-kpi {
+      padding: 7px 8px;
+      border-right: 1px solid var(--border);
+      min-width: 0;
+    }
+    .mini-kpi:last-child { border-right: none; }
+    .mini-kpi span {
+      display: block;
+      font-size: 0.63rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mini-kpi strong {
+      font-size: 1.08rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      line-height: 1.1;
+    }
+    .mini-kpi.accent strong { color: var(--accent); }
+    .mini-actions {
+      margin-top: auto;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+    .mini-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-family: inherit;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mini-btn:hover:not(:disabled) { background: #fafaf8; }
+    .mini-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .mini-btn-excel {
+      background: var(--excel);
+      border-color: transparent;
+      color: #fff;
+    }
+    .mini-btn-excel:hover:not(:disabled) { background: #115c39; }
+  `;
+  doc.head.innerHTML = "";
+  doc.head.appendChild(style);
+
+  doc.body.innerHTML = `
+    <div class="mini-head">
+      <div class="mini-brand">
+        <span class="mini-mark" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 3h6l1 2h3a1 1 0 0 1 1 1v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h3l1-2Z"/>
+            <path d="M9 12h6"/>
+            <path d="M9 16h4"/>
+            <path d="m9 8 1 1 2-2"/>
+          </svg>
+        </span>
+        <span class="mini-title">Contador Labs</span>
+      </div>
+      <span class="mini-pill" id="miniStatusPill" data-state="idle">
+        <span class="mini-dot"></span>
+        <span id="miniStatusText">En espera</span>
+      </span>
+    </div>
+
+    <div class="mini-card">
+      <div class="mini-progress-row">
+        <span class="mini-progress-text" id="miniProgressText">Listo para analizar órdenes en PDF.</span>
+        <span class="mini-pct" id="miniProgressPct">0%</span>
+      </div>
+      <div class="mini-bar-bg">
+        <div class="mini-bar-fill" id="miniProgressBar"></div>
+      </div>
+    </div>
+
+    <div class="mini-kpis">
+      <div class="mini-kpi accent">
+        <span>Procedimientos</span>
+        <strong id="miniKpiProcs">0</strong>
+      </div>
+      <div class="mini-kpi">
+        <span>Estudios</span>
+        <strong id="miniKpiUnique">0</strong>
+      </div>
+      <div class="mini-kpi">
+        <span>Archivos</span>
+        <strong id="miniKpiFiles">0</strong>
+      </div>
+    </div>
+
+    <div class="mini-actions">
+      <button type="button" class="mini-btn mini-btn-excel" id="miniBtnExcel" disabled>Excel</button>
+      <button type="button" class="mini-btn" id="miniBtnFocus">Abrir panel</button>
+    </div>
+  `;
+
+  const miniBtnExcel = doc.getElementById("miniBtnExcel");
+  const miniBtnFocus = doc.getElementById("miniBtnFocus");
+
+  if (miniBtnExcel) {
+    miniBtnExcel.addEventListener("click", () => exportToExcel());
+  }
+  if (miniBtnFocus) {
+    miniBtnFocus.addEventListener("click", () => {
+      window.focus();
+      if (pipWindow && !pipWindow.closed) {
+        pipWindow.close();
+      }
+    });
+  }
+}
+
+function syncMiniWindow() {
+  if (!pipWindow || pipWindow.closed) return;
+  const doc = pipWindow.document;
+  if (!doc) return;
+
+  const pill = doc.getElementById("miniStatusPill");
+  const statusText = doc.getElementById("miniStatusText");
+  const pText = doc.getElementById("miniProgressText");
+  const pPct = doc.getElementById("miniProgressPct");
+  const pBar = doc.getElementById("miniProgressBar");
+  const kProcs = doc.getElementById("miniKpiProcs");
+  const kUnique = doc.getElementById("miniKpiUnique");
+  const kFiles = doc.getElementById("miniKpiFiles");
+  const btnExcel = doc.getElementById("miniBtnExcel");
+
+  const hasData = processedFiles.length > 0;
+  const totalProcs = Array.from(studyCounts.values()).reduce((sum, n) => sum + n, 0);
+
+  if (pill && statusText) {
+    if (isProcessing) {
+      pill.dataset.state = "running";
+      statusText.textContent = "Analizando";
+    } else if (hasData) {
+      pill.dataset.state = "done";
+      statusText.textContent = "Listo";
+    } else {
+      pill.dataset.state = "idle";
+      statusText.textContent = "En espera";
+    }
+  }
+  if (pText) {
+    pText.textContent = lastProgressText;
+    pText.title = lastProgressText;
+  }
+  if (pPct) pPct.textContent = `${lastProgressPct}%`;
+  if (pBar) pBar.style.width = `${lastProgressPct}%`;
+  if (kProcs) kProcs.textContent = String(totalProcs);
+  if (kUnique) kUnique.textContent = String(studyCounts.size);
+  if (kFiles) kFiles.textContent = String(processedFiles.length);
+  if (btnExcel) btnExcel.disabled = !hasData;
+}
+
+async function openMiniWindow() {
+  if (pipWindow && !pipWindow.closed) {
+    pipWindow.close();
+    return;
+  }
+
+  try {
+    if (supportsDocPiP) {
+      pipWindow = await window.documentPictureInPicture.requestWindow({
+        width: 340,
+        height: 245,
+      });
+    } else {
+      pipWindow = window.open("", "contador-labs-mini", "popup,width=340,height=255");
+    }
+  } catch (err) {
+    console.error("No se pudo abrir la ventana flotante:", err);
+    pipWindow = null;
+  }
+
+  if (!pipWindow) {
+    alert("Tu navegador bloqueó la ventana flotante. Permite ventanas emergentes o usa Chrome/Edge actualizado.");
+    updateMiniWindowButton();
+    return;
+  }
+
+  buildMiniWindowMarkup(pipWindow.document);
+  const onClose = () => {
+    pipWindow = null;
+    updateMiniWindowButton();
+  };
+  pipWindow.addEventListener("pagehide", onClose);
+  pipWindow.addEventListener("unload", onClose);
+
+  updateMiniWindowButton();
+  syncMiniWindow();
+}
+
+if (btnMiniWindow) {
+  btnMiniWindow.addEventListener("click", openMiniWindow);
+}
+if (btnPopoutProgress) {
+  btnPopoutProgress.addEventListener("click", openMiniWindow);
+}
+
 function toggleFileSelection(target) {
   const item = target.closest(".patient-item[data-file-id]");
   if (!item || !patientsList.contains(item)) return;
@@ -248,13 +626,16 @@ patientsList.addEventListener("keydown", (e) => {
 });
 
 function setProgress(text, pct, updateTitle = true) {
-  progressText.textContent = text;
+  lastProgressText = text;
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  lastProgressPct = clamped;
+  progressText.textContent = text;
   progressPct.textContent = `${clamped}%`;
   progressBar.style.width = `${clamped}%`;
   if (updateTitle && isProcessing) {
     document.title = `(${clamped}%) ${DEFAULT_TITLE}`;
   }
+  syncMiniWindow();
 }
 
 function normalizeStudy(str) {
@@ -661,6 +1042,7 @@ async function processQueue() {
       document.title = document.hidden ? `✓ Listo · ${DEFAULT_TITLE}` : DEFAULT_TITLE;
       notifyAnalysisComplete(doneCount, false);
     }
+    syncMiniWindow();
   }
 }
 
@@ -891,6 +1273,7 @@ function updateDashboard() {
 
   renderFilterBanner();
   renderResultsTable();
+  syncMiniWindow();
 }
 
 function renderResultsTable() {
@@ -1294,6 +1677,8 @@ function resetAll() {
   if (!isProcessing) {
     stopBackgroundKeepAlive();
   }
+  lastProgressText = "Listo para analizar órdenes en PDF.";
+  lastProgressPct = 0;
   pdfInput.value = "";
   searchInput.value = "";
   document.title = DEFAULT_TITLE;
@@ -1313,7 +1698,9 @@ function resetAll() {
   workspaceGrid.classList.add("hidden");
   patientsCard.classList.add("hidden");
   resultsCard.classList.add("hidden");
+  syncMiniWindow();
 }
 
 updateNotificationButton();
+updateMiniWindowButton();
 loadState();

@@ -112,6 +112,13 @@ body {
   text-overflow: ellipsis;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .notif-btn {
   display: inline-flex;
   align-items: center;
@@ -149,6 +156,16 @@ body {
   background: var(--warn-bg);
   border-color: rgba(138, 83, 0, 0.2);
   color: var(--warn-text);
+}
+
+.notif-btn[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: rgba(13, 110, 110, 0.28);
+  color: var(--accent);
+}
+
+.notif-btn[data-active="true"]:hover {
+  background: #e1f0ee;
 }
 
 /* Cards */
@@ -325,11 +342,40 @@ body {
   color: var(--muted);
 }
 
+.progress-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .progress-pct {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
   flex-shrink: 0;
+}
+
+.mini-popout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.mini-popout-btn:hover {
+  background: var(--accent-soft);
+  border-color: rgba(13, 110, 110, 0.26);
+  color: var(--accent);
 }
 
 .progress-bar-bg {
@@ -771,6 +817,14 @@ tfoot td {
 
   .topbar h1 {
     font-size: 0.96rem;
+  }
+
+  .notif-btn {
+    padding: 6px 8px;
+  }
+
+  .notif-btn span {
+    display: none;
   }
 
   .card {
