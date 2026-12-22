@@ -2,6 +2,10 @@ const hasPdfJs = typeof pdfjsLib !== "undefined";
 const hasXlsx = typeof XLSX !== "undefined";
 const hasTesseract = typeof Tesseract !== "undefined";
 
+const DEFAULT_TITLE = "Contador de Laboratorios";
+const STORAGE_KEY = "contador_labs_state_v1";
+const OCR_LANG_PATH = "https://tessdata.projectnaptha.com/4.0.0_fast";
+
 if (hasPdfJs) {
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
@@ -11,7 +15,15 @@ let studyCounts = new Map();
 let processedFiles = [];
 let nextFileId = 1;
 let selectedFileId = null;
-let ocrWorker = null;
+
+let ocrScheduler = null;
+let ocrWorkers = [];
+let ocrInitPromise = null;
+
+let pendingQueue = [];
+let isProcessing = false;
+let batchTotalFiles = 0;
+let batchCompletedFiles = 0;
 
 const uploadCard = document.getElementById("uploadCard");
 const dropzone = document.getElementById("dropzone");
@@ -35,7 +47,10 @@ const btnClear = document.getElementById("btnClear");
 const btnExportExcel = document.getElementById("btnExportExcel");
 
 btnSelectPdf.addEventListener("click", () => pdfInput.click());
-pdfInput.addEventListener("change", (e) => handlePdfFiles(e.target.files));
+pdfInput.addEventListener("change", (e) => {
+  handlePdfFiles(e.target.files);
+  pdfInput.value = "";
+});
 
 dropzone.addEventListener("dragover", (e) => {
   e.preventDefault();
@@ -54,6 +69,12 @@ btnExportExcel.addEventListener("click", exportToExcel);
 btnClearFileFilter.addEventListener("click", () => {
   selectedFileId = null;
   updateDashboard();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !isProcessing) {
+    document.title = DEFAULT_TITLE;
+  }
 });
 
 function toggleFileSelection(target) {
@@ -75,11 +96,14 @@ patientsList.addEventListener("keydown", (e) => {
   }
 });
 
-function setProgress(text, pct) {
+function setProgress(text, pct, updateTitle = true) {
   progressText.textContent = text;
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
   progressPct.textContent = `${clamped}%`;
   progressBar.style.width = `${clamped}%`;
+  if (updateTitle && isProcessing) {
+    document.title = `(${clamped}%) ${DEFAULT_TITLE}`;
+  }
 }
 
 function normalizeStudy(str) {
@@ -90,125 +114,6 @@ function normalizeStudy(str) {
     .replace(/[|]/g, "")
     .trim()
     .toUpperCase();
-}
-
-async function getOcrWorker() {
-  if (!hasTesseract) {
-    throw new Error("No se pudo cargar Tesseract.js desde el CDN.");
-  }
-  if (!ocrWorker) {
-    setProgress("Inicializando motor OCR en español...", 5);
-    try {
-      ocrWorker = await Tesseract.createWorker("spa");
-    } catch (err) {
-      ocrWorker = null;
-      throw err;
-    }
-  }
-  return ocrWorker;
-}
-
-async function renderPageForOcr(page) {
-  const viewport = page.getViewport({ scale: 2.5 });
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  await page.render({ canvasContext: ctx, viewport }).promise;
-
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = imgData.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    const boosted = gray > 200 ? 255 : gray < 130 ? 0 : (gray - 130) * 3.6;
-    d[i] = d[i + 1] = d[i + 2] = boosted;
-  }
-  ctx.putImageData(imgData, 0, 0);
-  return canvas;
-}
-
-async function extractLinesFromPageNative(page) {
-  const content = await page.getTextContent();
-  const rows = new Map();
-  for (const item of content.items) {
-    const y = Math.round(item.transform[5] / 3) * 3;
-    if (!rows.has(y)) rows.set(y, []);
-    rows.get(y).push({ x: item.transform[4], text: item.str });
-  }
-  return Array.from(rows.keys())
-    .sort((a, b) => b - a)
-    .map((y) =>
-      rows.get(y).sort((a, b) => a.x - b.x).map((t) => t.text).join(" ").replace(/\s+/g, " ").trim()
-    )
-    .filter(Boolean);
-}
-
-async function extractLinesFromPageOcr(page) {
-  const worker = await getOcrWorker();
-  const canvas = await renderPageForOcr(page);
-  const { data } = await worker.recognize(canvas);
-  return (data.text || "").split(/\r?\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
-}
-
-async function handlePdfFiles(files) {
-  if (!hasPdfJs) {
-    alert("No se pudo cargar PDF.js. Verifica tu conexión a internet.");
-    return;
-  }
-  const pdfFiles = Array.from(files).filter(
-    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
-  );
-  if (pdfFiles.length === 0) return;
-
-  progressCard.classList.remove("hidden");
-  const forceOcr = true;
-
-  try {
-    for (let fIdx = 0; fIdx < pdfFiles.length; fIdx++) {
-      const file = pdfFiles[fIdx];
-      const arrayBuffer = await file.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-
-      let allLines = [];
-      let usedNative = 0;
-      let usedOcr = 0;
-
-      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-        const basePct = (fIdx / pdfFiles.length) * 100;
-        const pagePct = ((pageNum - 1) / pdf.numPages) * (100 / pdfFiles.length);
-        const page = await pdf.getPage(pageNum);
-
-        let lines = [];
-        if (!forceOcr) lines = await extractLinesFromPageNative(page);
-
-        const totalChars = lines.join("").length;
-        if (forceOcr || totalChars < 40) {
-          setProgress(`OCR en ${file.name} — Página ${pageNum}/${pdf.numPages}...`, basePct + pagePct);
-          lines = await extractLinesFromPageOcr(page);
-          usedOcr++;
-        } else {
-          setProgress(`Leyendo ${file.name} — Página ${pageNum}/${pdf.numPages}...`, basePct + pagePct);
-          usedNative++;
-        }
-        allLines.push(...lines);
-      }
-
-      const engineLabel =
-        usedOcr === 0 ? "Texto nativo (PDF.js)"
-        : usedNative === 0 ? "OCR (Tesseract.js)"
-        : `Híbrido (${usedNative} nativo / ${usedOcr} OCR)`;
-
-      countStudiesFromLines(file.name, allLines, engineLabel);
-    }
-
-    setProgress(`Conteo completado (${pdfFiles.length} archivo(s)).`, 100);
-    updateDashboard();
-  } catch (err) {
-    console.error(err);
-    setProgress(`Error al procesar PDF: ${err && err.message ? err.message : err}`, 0);
-  } finally {
-    pdfInput.value = "";
-  }
 }
 
 function isNoiseLine(candidate) {
@@ -242,6 +147,264 @@ function isNoiseLine(candidate) {
     /^[\d.,:;/%()+\-–—\s]+$/.test(normalized) ||
     /^[\d.,]+\s*(MG\/DL|G\/DL|MMOL\/L|MEQ\/L|U\/L|UI\/L|NG\/ML|PG\/ML|MCG\/DL|UG\/DL|UMOL\/L|ML|DL|MM|CM|%)$/.test(normalized)
   );
+}
+
+function hasUsefulNativeLabText(lines) {
+  if (!Array.isArray(lines) || lines.length === 0) return false;
+  let nonNoiseChars = 0;
+
+  for (const raw of lines) {
+    const line = (raw || "").trim();
+    if (!line) continue;
+    const norm = normalizeStudy(line);
+    if (
+      /^ESTUDIO\b/.test(norm) ||
+      /^DETERMINACION\b/.test(norm) ||
+      /APELLIDO Y NOMBRE:/.test(norm) ||
+      /^ORDEN:\s*\d+/.test(norm)
+    ) {
+      return true;
+    }
+    if (!isNoiseLine(line)) {
+      nonNoiseChars += norm.length;
+      if (nonNoiseChars >= 80) return true;
+    }
+  }
+
+  return false;
+}
+
+async function ensureOcrPool(neededPages) {
+  if (!hasTesseract) {
+    throw new Error("No se pudo cargar Tesseract.js desde el CDN.");
+  }
+
+  const maxWorkers = Math.max(1, Math.min(navigator.hardwareConcurrency || 2, 4));
+  const targetWorkers = Math.min(maxWorkers, Math.max(1, neededPages));
+
+  if (!ocrScheduler) {
+    ocrScheduler = Tesseract.createScheduler();
+  }
+
+  if (ocrWorkers.length >= targetWorkers) {
+    return ocrScheduler;
+  }
+
+  if (ocrInitPromise) {
+    await ocrInitPromise;
+    if (ocrWorkers.length >= targetWorkers) return ocrScheduler;
+  }
+
+  const missing = targetWorkers - ocrWorkers.length;
+  ocrInitPromise = (async () => {
+    try {
+      const created = await Promise.all(
+        Array.from({ length: missing }, () =>
+          Tesseract.createWorker("spa", 1, { langPath: OCR_LANG_PATH })
+        )
+      );
+      for (const w of created) {
+        ocrScheduler.addWorker(w);
+        ocrWorkers.push(w);
+      }
+    } catch (err) {
+      await terminateOcrPool();
+      throw err;
+    } finally {
+      ocrInitPromise = null;
+    }
+  })();
+
+  await ocrInitPromise;
+  return ocrScheduler;
+}
+
+async function terminateOcrPool() {
+  const prevScheduler = ocrScheduler;
+  const prevWorkers = ocrWorkers;
+  ocrScheduler = null;
+  ocrWorkers = [];
+  ocrInitPromise = null;
+
+  try {
+    if (prevScheduler) {
+      await prevScheduler.terminate();
+    } else if (prevWorkers.length > 0) {
+      await Promise.all(prevWorkers.map((w) => w.terminate()));
+    }
+  } catch (_err) {
+    // Ignorar errores al liberar workers
+  }
+}
+
+async function renderPageForOcr(page) {
+  const viewport = page.getViewport({ scale: 2.0 });
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const boosted = gray > 200 ? 255 : gray < 130 ? 0 : (gray - 130) * 3.6;
+    d[i] = d[i + 1] = d[i + 2] = boosted;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+async function extractLinesFromPageNative(page) {
+  const content = await page.getTextContent();
+  const rows = new Map();
+  for (const item of content.items) {
+    const y = Math.round(item.transform[5] / 3) * 3;
+    if (!rows.has(y)) rows.set(y, []);
+    rows.get(y).push({ x: item.transform[4], text: item.str });
+  }
+  return Array.from(rows.keys())
+    .sort((a, b) => b - a)
+    .map((y) =>
+      rows.get(y).sort((a, b) => a.x - b.x).map((t) => t.text).join(" ").replace(/\s+/g, " ").trim()
+    )
+    .filter(Boolean);
+}
+
+function splitOcrText(text) {
+  return (text || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function handlePdfFiles(files) {
+  if (!hasPdfJs) {
+    alert("No se pudo cargar PDF.js. Verifica tu conexión a internet.");
+    return;
+  }
+  const pdfFiles = Array.from(files).filter(
+    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+  );
+  if (pdfFiles.length === 0) return;
+
+  pendingQueue.push(...pdfFiles);
+  batchTotalFiles += pdfFiles.length;
+  progressCard.classList.remove("hidden");
+
+  if (!isProcessing) {
+    processQueue();
+  }
+}
+
+async function processSingleFile(file, fileIndex, totalFiles) {
+  const basePct = (fileIndex / totalFiles) * 100;
+  const fileSpan = 100 / totalFiles;
+
+  setProgress(`Analizando ${file.name}...`, basePct + fileSpan * 0.05);
+
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const numPages = pdf.numPages;
+
+  const pageLines = new Array(numPages);
+  const ocrPageNums = [];
+  let usedNative = 0;
+
+  // Fase 1: Lectura nativa ultrarrápida (100% exacta en PDFs digitales)
+  for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const nativeLines = await extractLinesFromPageNative(page);
+    if (hasUsefulNativeLabText(nativeLines)) {
+      pageLines[pageNum - 1] = nativeLines;
+      usedNative++;
+    } else {
+      ocrPageNums.push(pageNum);
+    }
+    const scanPct = basePct + (pageNum / numPages) * (fileSpan * 0.25);
+    setProgress(`Leyendo ${file.name} (${pageNum}/${numPages})...`, scanPct);
+  }
+
+  let usedOcr = 0;
+
+  // Fase 2: OCR paralelo en segundo plano solo para páginas escaneadas/imagen
+  if (ocrPageNums.length > 0) {
+    setProgress(
+      `Iniciando OCR paralelo para ${ocrPageNums.length} pág. de ${file.name}...`,
+      basePct + fileSpan * 0.3
+    );
+    const scheduler = await ensureOcrPool(ocrPageNums.length);
+    let ocrDone = 0;
+
+    await Promise.all(
+      ocrPageNums.map(async (pageNum) => {
+        const page = await pdf.getPage(pageNum);
+        const canvas = await renderPageForOcr(page);
+        const { data } = await scheduler.addJob("recognize", canvas);
+        canvas.width = 0;
+        canvas.height = 0;
+        pageLines[pageNum - 1] = splitOcrText(data.text);
+        ocrDone++;
+        const ocrPct = basePct + fileSpan * (0.3 + (ocrDone / ocrPageNums.length) * 0.65);
+        setProgress(
+          `OCR ${ocrDone}/${ocrPageNums.length} — ${file.name}...`,
+          ocrPct
+        );
+      })
+    );
+    usedOcr = ocrPageNums.length;
+  }
+
+  const allLines = [];
+  for (const lines of pageLines) {
+    if (lines) allLines.push(...lines);
+  }
+
+  const engineLabel =
+    usedOcr === 0 ? "Texto nativo (PDF.js)"
+    : usedNative === 0 ? "OCR paralelo (Tesseract.js)"
+    : `Híbrido (${usedNative} nativo / ${usedOcr} OCR)`;
+
+  countStudiesFromLines(file.name, allLines, engineLabel);
+  saveState();
+  updateDashboard();
+}
+
+async function processQueue() {
+  isProcessing = true;
+  let hadError = false;
+  let lastErrorMsg = "";
+
+  try {
+    while (pendingQueue.length > 0) {
+      const file = pendingQueue.shift();
+      try {
+        await processSingleFile(file, batchCompletedFiles, batchTotalFiles);
+      } catch (err) {
+        hadError = true;
+        lastErrorMsg = err && err.message ? err.message : String(err);
+        console.error(`Error procesando ${file.name}:`, err);
+      }
+      batchCompletedFiles++;
+    }
+  } finally {
+    const doneCount = batchCompletedFiles;
+    isProcessing = false;
+    batchTotalFiles = 0;
+    batchCompletedFiles = 0;
+
+    if (hadError && doneCount === 1) {
+      setProgress(`Error al procesar PDF: ${lastErrorMsg}`, 0, false);
+      document.title = DEFAULT_TITLE;
+    } else if (hadError) {
+      setProgress(`Completado con advertencias (${doneCount} archivo(s)).`, 100, false);
+      document.title = document.hidden ? `✓ Listo · ${DEFAULT_TITLE}` : DEFAULT_TITLE;
+    } else {
+      setProgress(`Conteo completado (${doneCount} archivo(s)).`, 100, false);
+      document.title = document.hidden ? `✓ Listo · ${DEFAULT_TITLE}` : DEFAULT_TITLE;
+    }
+  }
 }
 
 function countStudiesFromLines(fileName, lines, engineLabel) {
@@ -293,6 +456,84 @@ function countStudiesFromLines(fileName, lines, engineLabel) {
     studyCount: fileStudyCount,
     studyCounts: fileStudyCounts,
   });
+}
+
+function serializeState(files) {
+  return JSON.stringify({
+    version: 1,
+    files: files.map((f) => ({
+      id: f.id,
+      fileName: f.fileName,
+      patientName: f.patientName,
+      patientDoc: f.patientDoc,
+      ordersCount: f.ordersCount,
+      engineLabel: f.engineLabel,
+      studyCount: f.studyCount,
+      studyCounts: Array.from(f.studyCounts.entries()),
+    })),
+  });
+}
+
+function deserializeState(raw) {
+  if (!raw) return null;
+  const parsed = JSON.parse(raw);
+  if (!parsed || !Array.isArray(parsed.files)) return null;
+
+  const restoredFiles = [];
+  const restoredCounts = new Map();
+  let maxId = 0;
+
+  for (const f of parsed.files) {
+    const fileMap = new Map(Array.isArray(f.studyCounts) ? f.studyCounts : []);
+    for (const [study, count] of fileMap.entries()) {
+      const n = Number(count) || 0;
+      if (n > 0) {
+        restoredCounts.set(study, (restoredCounts.get(study) || 0) + n);
+      }
+    }
+    const id = Number(f.id) || maxId + 1;
+    if (id > maxId) maxId = id;
+    restoredFiles.push({
+      id,
+      fileName: String(f.fileName || "archivo.pdf"),
+      patientName: String(f.patientName || "No identificado"),
+      patientDoc: String(f.patientDoc || "No identificado"),
+      ordersCount: Number(f.ordersCount) || 0,
+      engineLabel: String(f.engineLabel || "Desconocido"),
+      studyCount: Number(f.studyCount) || 0,
+      studyCounts: fileMap,
+    });
+  }
+
+  return {
+    files: restoredFiles,
+    studyCounts: restoredCounts,
+    nextFileId: maxId + 1,
+  };
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, serializeState(processedFiles));
+  } catch (_err) {
+    // Almacenamiento lleno o no disponible
+  }
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const restored = deserializeState(raw);
+    if (!restored || restored.files.length === 0) return;
+
+    processedFiles = restored.files;
+    studyCounts = restored.studyCounts;
+    nextFileId = restored.nextFileId;
+    selectedFileId = null;
+    updateDashboard();
+  } catch (_err) {
+    // Ignorar estado corrupto en localStorage
+  }
 }
 
 function getSelectedFile() {
@@ -357,7 +598,11 @@ function updateDashboard() {
     .map((f) => {
       const isSelected = f.id === selectedFileId;
       const isOcr = f.engineLabel.includes("OCR");
-      const shortEngine = isOcr ? "OCR" : "Nativo";
+      const shortEngine = f.engineLabel.includes("Híbrido")
+        ? "Híbrido"
+        : isOcr
+        ? "OCR"
+        : "Nativo";
       const studyWord = f.studyCount === 1 ? "estudio" : "estudios";
       const orderWord = f.ordersCount === 1 ? "orden" : "órdenes";
       const safeName = escapeHtml(f.patientName);
@@ -449,8 +694,15 @@ function resetAll() {
   processedFiles = [];
   nextFileId = 1;
   selectedFileId = null;
+  pendingQueue = [];
   pdfInput.value = "";
   searchInput.value = "";
+  document.title = DEFAULT_TITLE;
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (_err) {
+    // Ignorar errores de localStorage
+  }
   uploadCard.classList.remove("compact");
   patientsList.innerHTML = "";
   activeFileFilter.classList.add("hidden");
@@ -463,3 +715,5 @@ function resetAll() {
   patientsCard.classList.add("hidden");
   resultsCard.classList.add("hidden");
 }
+
+loadState();
