@@ -85,7 +85,11 @@ btnClearFileFilter.addEventListener("click", () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !isProcessing) {
+  if (document.hidden) {
+    if (isProcessing && supportsDocPiP && (!pipWindow || pipWindow.closed)) {
+      openMiniWindow({ silent: true, toggle: false });
+    }
+  } else if (!isProcessing) {
     document.title = DEFAULT_TITLE;
   }
 });
@@ -561,9 +565,15 @@ function syncMiniWindow() {
   if (btnExcel) btnExcel.disabled = !hasData;
 }
 
-async function openMiniWindow() {
+async function openMiniWindow(options = {}) {
+  const { silent = false, toggle = true } = options;
+
   if (pipWindow && !pipWindow.closed) {
-    pipWindow.close();
+    if (toggle) {
+      pipWindow.close();
+    } else {
+      syncMiniWindow();
+    }
     return;
   }
 
@@ -573,16 +583,22 @@ async function openMiniWindow() {
         width: 340,
         height: 245,
       });
-    } else {
+    } else if (!silent) {
       pipWindow = window.open("", "contador-labs-mini", "popup,width=340,height=255");
+    } else {
+      return;
     }
   } catch (err) {
-    console.error("No se pudo abrir la ventana flotante:", err);
+    if (!silent) {
+      console.error("No se pudo abrir la ventana flotante:", err);
+    }
     pipWindow = null;
   }
 
   if (!pipWindow) {
-    alert("Tu navegador bloqueó la ventana flotante. Permite ventanas emergentes o usa Chrome/Edge actualizado.");
+    if (!silent) {
+      alert("Tu navegador bloqueó la ventana flotante. Permite ventanas emergentes o usa Chrome/Edge actualizado.");
+    }
     updateMiniWindowButton();
     return;
   }
@@ -600,10 +616,26 @@ async function openMiniWindow() {
 }
 
 if (btnMiniWindow) {
-  btnMiniWindow.addEventListener("click", openMiniWindow);
+  btnMiniWindow.addEventListener("click", () => openMiniWindow({ silent: false, toggle: true }));
 }
 if (btnPopoutProgress) {
-  btnPopoutProgress.addEventListener("click", openMiniWindow);
+  btnPopoutProgress.addEventListener("click", () => openMiniWindow({ silent: false, toggle: true }));
+}
+
+// Auto Picture-in-Picture (Chrome/Edge)
+if (
+  supportsDocPiP &&
+  typeof navigator !== "undefined" &&
+  "mediaSession" in navigator &&
+  typeof navigator.mediaSession.setActionHandler === "function"
+) {
+  try {
+    navigator.mediaSession.setActionHandler("enterpictureinpicture", () => {
+      openMiniWindow({ silent: true, toggle: false });
+    });
+  } catch (_err) {
+    // Algunos navegadores no soportan la acción enterpictureinpicture
+  }
 }
 
 function toggleFileSelection(target) {
@@ -919,6 +951,10 @@ function handlePdfFiles(files) {
 
   if (supportsNotifications && Notification.permission === "default") {
     requestNotificationPermission(false);
+  }
+
+  if (supportsDocPiP && (!pipWindow || pipWindow.closed)) {
+    openMiniWindow({ silent: true, toggle: false });
   }
 
   if (!isProcessing) {
