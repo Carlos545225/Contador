@@ -25,6 +25,10 @@ let isProcessing = false;
 let batchTotalFiles = 0;
 let batchCompletedFiles = 0;
 
+let keepAliveWorker = null;
+let keepAliveBlobUrl = null;
+let releaseWakeLock = null;
+
 const uploadCard = document.getElementById("uploadCard");
 const btnNotifications = document.getElementById("btnNotifications");
 const notifBtnLabel = document.getElementById("notifBtnLabel");
@@ -384,15 +388,103 @@ async function terminateOcrPool() {
   }
 }
 
+function startBackgroundKeepAlive() {
+  // 1. Web Locks API: evita que Chrome/Edge congele o descarte la pestaña mientras analiza
+  if (!releaseWakeLock && typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    try {
+      navigator.locks
+        .request("contador-labs-processing", { mode: "exclusive" }, () => {
+          return new Promise((resolve) => {
+            releaseWakeLock = resolve;
+          });
+        })
+        .catch(() => {
+          releaseWakeLock = null;
+        });
+    } catch (_err) {
+      releaseWakeLock = null;
+    }
+  }
+
+  // 2. Keep-alive Web Worker: mantiene activo el ciclo de eventos en segundo plano
+  if (!keepAliveWorker && typeof Worker !== "undefined" && typeof Blob !== "undefined") {
+    try {
+      const code = "const t = setInterval(() => postMessage(1), 1000); onmessage = () => { clearInterval(t); close(); };";
+      keepAliveBlobUrl = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+      keepAliveWorker = new Worker(keepAliveBlobUrl);
+      keepAliveWorker.onmessage = () => {};
+    } catch (_err) {
+      keepAliveWorker = null;
+      if (keepAliveBlobUrl) {
+        URL.revokeObjectURL(keepAliveBlobUrl);
+        keepAliveBlobUrl = null;
+      }
+    }
+  }
+}
+
+function stopBackgroundKeepAlive() {
+  if (releaseWakeLock) {
+    const resolve = releaseWakeLock;
+    releaseWakeLock = null;
+    resolve();
+  }
+  if (keepAliveWorker) {
+    try {
+      keepAliveWorker.postMessage("stop");
+      keepAliveWorker.terminate();
+    } catch (_err) {}
+    keepAliveWorker = null;
+  }
+  if (keepAliveBlobUrl) {
+    try {
+      URL.revokeObjectURL(keepAliveBlobUrl);
+    } catch (_err) {}
+    keepAliveBlobUrl = null;
+  }
+}
+
+function canvasToPngBlob(canvas) {
+  if (typeof canvas.convertToBlob === "function") {
+    return canvas.convertToBlob({ type: "image/png" });
+  }
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("No se pudo generar la imagen de la página para OCR."));
+    }, "image/png");
+  });
+}
+
 async function renderPageForOcr(page) {
   const viewport = page.getViewport({ scale: 2.0 });
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  await page.render({ canvasContext: ctx, viewport }).promise;
+  const width = Math.ceil(viewport.width);
+  const height = Math.ceil(viewport.height);
 
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let canvas = null;
+  let ctx = null;
+  const useOffscreen = typeof OffscreenCanvas !== "undefined";
+
+  if (useOffscreen) {
+    try {
+      canvas = new OffscreenCanvas(width, height);
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+      await page.render({ canvasContext: ctx, viewport }).promise;
+    } catch (_err) {
+      canvas = null;
+      ctx = null;
+    }
+  }
+
+  if (!canvas || !ctx) {
+    canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    ctx = canvas.getContext("2d", { willReadFrequently: true });
+    await page.render({ canvasContext: ctx, viewport }).promise;
+  }
+
+  const imgData = ctx.getImageData(0, 0, width, height);
   const d = imgData.data;
   for (let i = 0; i < d.length; i += 4) {
     const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -400,7 +492,11 @@ async function renderPageForOcr(page) {
     d[i] = d[i + 1] = d[i + 2] = boosted;
   }
   ctx.putImageData(imgData, 0, 0);
-  return canvas;
+
+  const blob = await canvasToPngBlob(canvas);
+  canvas.width = 0;
+  canvas.height = 0;
+  return blob;
 }
 
 async function extractLinesFromPageNative(page) {
@@ -452,8 +548,9 @@ function handlePdfFiles(files) {
 async function processSingleFile(file, fileIndex, totalFiles) {
   const basePct = (fileIndex / totalFiles) * 100;
   const fileSpan = 100 / totalFiles;
+  const fileTag = totalFiles > 1 ? `[${fileIndex + 1}/${totalFiles}] ` : "";
 
-  setProgress(`Analizando ${file.name}...`, basePct + fileSpan * 0.05);
+  setProgress(`${fileTag}Analizando ${file.name}...`, basePct + fileSpan * 0.05);
 
   const arrayBuffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
@@ -474,36 +571,41 @@ async function processSingleFile(file, fileIndex, totalFiles) {
       ocrPageNums.push(pageNum);
     }
     const scanPct = basePct + (pageNum / numPages) * (fileSpan * 0.25);
-    setProgress(`Leyendo ${file.name} (${pageNum}/${numPages})...`, scanPct);
+    setProgress(`${fileTag}Leyendo ${file.name} (${pageNum}/${numPages})...`, scanPct);
   }
 
   let usedOcr = 0;
 
-  // Fase 2: OCR paralelo en segundo plano solo para páginas escaneadas/imagen
+  // Fase 2: OCR paralelo en segundo plano con pipeline acotado (OffscreenCanvas -> Blob PNG)
   if (ocrPageNums.length > 0) {
     setProgress(
-      `Iniciando OCR paralelo para ${ocrPageNums.length} pág. de ${file.name}...`,
+      `${fileTag}Iniciando OCR paralelo para ${ocrPageNums.length} pág. de ${file.name}...`,
       basePct + fileSpan * 0.3
     );
     const scheduler = await ensureOcrPool(ocrPageNums.length);
+    const concurrency = Math.max(1, Math.min(ocrWorkers.length || 1, ocrPageNums.length));
+    let nextIdx = 0;
     let ocrDone = 0;
 
-    await Promise.all(
-      ocrPageNums.map(async (pageNum) => {
+    async function runSlot() {
+      while (true) {
+        const myIdx = nextIdx++;
+        if (myIdx >= ocrPageNums.length) break;
+        const pageNum = ocrPageNums[myIdx];
         const page = await pdf.getPage(pageNum);
-        const canvas = await renderPageForOcr(page);
-        const { data } = await scheduler.addJob("recognize", canvas);
-        canvas.width = 0;
-        canvas.height = 0;
+        const imageBlob = await renderPageForOcr(page);
+        const { data } = await scheduler.addJob("recognize", imageBlob);
         pageLines[pageNum - 1] = splitOcrText(data.text);
         ocrDone++;
         const ocrPct = basePct + fileSpan * (0.3 + (ocrDone / ocrPageNums.length) * 0.65);
         setProgress(
-          `OCR ${ocrDone}/${ocrPageNums.length} — ${file.name}...`,
+          `${fileTag}OCR ${ocrDone}/${ocrPageNums.length} — ${file.name}...`,
           ocrPct
         );
-      })
-    );
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => runSlot()));
     usedOcr = ocrPageNums.length;
   }
 
@@ -524,6 +626,7 @@ async function processSingleFile(file, fileIndex, totalFiles) {
 
 async function processQueue() {
   isProcessing = true;
+  startBackgroundKeepAlive();
   let hadError = false;
   let lastErrorMsg = "";
 
@@ -544,6 +647,7 @@ async function processQueue() {
     isProcessing = false;
     batchTotalFiles = 0;
     batchCompletedFiles = 0;
+    stopBackgroundKeepAlive();
 
     if (hadError && doneCount === 1) {
       setProgress(`Error al procesar PDF: ${lastErrorMsg}`, 0, false);
@@ -1187,6 +1291,9 @@ function resetAll() {
   nextFileId = 1;
   selectedFileId = null;
   pendingQueue = [];
+  if (!isProcessing) {
+    stopBackgroundKeepAlive();
+  }
   pdfInput.value = "";
   searchInput.value = "";
   document.title = DEFAULT_TITLE;
