@@ -689,6 +689,8 @@ function normalizeStudy(str) {
     .replace(/\s+/g, " ")
     .replace(/[|]/g, "")
     .trim()
+    .replace(/[.,;:]+$/g, "")
+    .trim()
     .toUpperCase();
 }
 
@@ -698,7 +700,7 @@ function isNoiseLine(candidate) {
   if (!/[A-Z]{2,}/.test(normalized)) return true;
 
   return (
-    // Encabezados y pies de impresión
+    // Encabezados y pies de impresión (incluye URLs con IP/puerto/CGI)
     /^REA\s+REG/i.test(normalized) ||
     /WEBLABORATORIO/i.test(normalized) ||
     /IMPRESION\s+DE\s+ORDENES/i.test(normalized) ||
@@ -706,17 +708,29 @@ function isNoiseLine(candidate) {
     /^\d{1,2}\/\d{1,2}\/\d{2,4}\b/.test(normalized) ||
     /^\d{1,2}:\d{2}(\s*[AP]\.?\s*M\.?)?$/i.test(normalized) ||
     /HTTPS?:\/\//i.test(normalized) ||
+    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/.test(normalized) ||
+    /\/CGI\//.test(normalized) ||
+    /IMPRESION\.CGI/.test(normalized) ||
     /^(PAG(INA)?\.?\s*)?\d+\s*(\/|DE)\s*\d+$/i.test(normalized) ||
+    /^ESTUDIO(S)?\b[:\s]*$/.test(normalized) ||
+    /^INFORME\s+DE\s+PROCEDIMIENTOS\b/.test(normalized) ||
+    /^NRO\.?\s+EXTERNO\b/.test(normalized) ||
+    /^TIPO\s*\/\s*ORIGEN\b/.test(normalized) ||
+    /^USUARIO\s*:/.test(normalized) ||
     // Metadatos del paciente, orden o institución
     /^(APELLIDO(\s+Y\s+NOMBRE)?|NOMBRE(\s+DEL\s+PACIENTE)?|PACIENTE)\b/.test(normalized) ||
     /^(TIPO\s+Y\s+NUMERO\s+DE\s+DOCUMENTO|DOCUMENTO|IDENTIFICACION|CEDULA|HISTORIA(\s+CLINICA)?)\b/.test(normalized) ||
     /^(ORDEN|SOLICITUD|NUMERO\s+DE\s+ORDEN|FECHA(\s+DE\s+\w+)?|HORA|EDAD|SEXO|GENERO)\b/.test(normalized) ||
     /^(MEDICO|PROFESIONAL|SOLICITANTE|SERVICIO|UBICACION|CAMA|HABITACION|PISO|AREA|SEDE)\b/.test(normalized) ||
     /^(ENTIDAD|EPS|ASEGURADORA|CONVENIO|PLAN|REGIMEN|CONTRATO|NIT|DIRECCION|TELEFONO|CORREO|EMAIL|CIUDAD)\b/.test(normalized) ||
-    // Encabezados de resultados / pies de reporte
+    // Encabezados de resultados / firmas / pies de reporte
     /^(RESULTADO(S)?|UNIDAD(ES)?|VALOR(ES)?\s+DE\s+REFERENCIA|RANGO\s+DE\s+REFERENCIA|REFERENCIA)\b/.test(normalized) ||
     /^(OBSERVACION(ES)?|NOTA(S)?|COMENTARIO(S)?|METODO|TECNICA|MUESTRA|TIPO\s+DE\s+MUESTRA)\b/.test(normalized) ||
     /^(VALIDADO|FIRMADO|FIRMA|IMPRESO|GENERADO|REPORTADO|ELABORADO|BACTERIOLOGO|RESPONSABLE)\b/.test(normalized) ||
+    /\bBACTERIOLOG[OA]S?\b/.test(normalized) ||
+    /\bANALISTA\s+DE\b/.test(normalized) ||
+    /\bUNIVERSIDAD\b/.test(normalized) ||
+    /\bREG[.:]?\s*\d{3,}\b/.test(normalized) ||
     // Líneas genéricas "CLAVE: VALOR" (los nombres de procedimientos no llevan formato etiqueta: valor)
     /^[A-Z][A-Z0-9\s/.-]{1,35}:\s*.+$/.test(normalized) ||
     // Solo números, unidades o signos
@@ -1098,8 +1112,10 @@ function countStudiesFromLines(fileName, lines, engineLabel) {
     const nameMatch = line.match(/Apellido y Nombre:\s*(.+)/i);
     if (nameMatch && patientName === "No identificado") patientName = nameMatch[1].trim();
 
-    const docMatch = line.match(/Tipo y N[uú]mero de documento:\s*([A-Z0-9-]+)/i);
-    if (docMatch && patientDoc === "No identificado") patientDoc = docMatch[1].trim();
+    const docMatch = line.match(/Tipo y N[uú]mero de documento:\s*([A-Z]{1,4}\s*[-:]?\s*\d[\d.\-]*|[A-Z0-9-]+)/i);
+    if (docMatch && patientDoc === "No identificado") {
+      patientDoc = docMatch[1].replace(/\s+/g, " ").trim();
+    }
 
     const orderMatch = line.match(/^Orden:\s*(\d+)/i);
     if (orderMatch) orders.add(orderMatch[1]);
