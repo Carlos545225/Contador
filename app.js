@@ -59,7 +59,12 @@ const searchInput = document.getElementById("searchInput");
 const btnClear = document.getElementById("btnClear");
 const btnExportExcel = document.getElementById("btnExportExcel");
 
-btnSelectPdf.addEventListener("click", () => pdfInput.click());
+btnSelectPdf.addEventListener("click", () => {
+  pdfInput.click();
+  if (supportsDocPiP && (!pipWindow || pipWindow.closed)) {
+    openMiniWindow({ silent: true, toggle: false });
+  }
+});
 pdfInput.addEventListener("change", (e) => {
   handlePdfFiles(e.target.files);
   pdfInput.value = "";
@@ -73,7 +78,14 @@ dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover
 dropzone.addEventListener("drop", (e) => {
   e.preventDefault();
   dropzone.classList.remove("dragover");
-  handlePdfFiles(e.dataTransfer.files);
+  const dropped = Array.from(e.dataTransfer.files || []);
+  const hasPdf = dropped.some(
+    (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
+  );
+  if (hasPdf && supportsDocPiP && (!pipWindow || pipWindow.closed)) {
+    openMiniWindow({ silent: true, toggle: false });
+  }
+  handlePdfFiles(dropped);
 });
 
 searchInput.addEventListener("input", renderResultsTable);
@@ -948,14 +960,6 @@ function handlePdfFiles(files) {
   pendingQueue.push(...pdfFiles);
   batchTotalFiles += pdfFiles.length;
   progressCard.classList.remove("hidden");
-
-  if (supportsNotifications && Notification.permission === "default") {
-    requestNotificationPermission(false);
-  }
-
-  if (supportsDocPiP && (!pipWindow || pipWindow.closed)) {
-    openMiniWindow({ silent: true, toggle: false });
-  }
 
   if (!isProcessing) {
     processQueue();
