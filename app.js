@@ -1138,6 +1138,7 @@ function countStudiesFromLines(fileName, lines, engineLabel) {
         }
         break;
       }
+      i = j;
     }
   }
 
